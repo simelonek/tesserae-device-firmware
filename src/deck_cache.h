@@ -1,5 +1,5 @@
 /*
- * deck_cache.h: SD-card file layer for the deck frame cache.
+ * deck_cache.h: File layer for the deck frame cache.
  *
  * Card layout (FATFS, 8.3-safe names -- digests are 16 hex chars):
  *   /sdcard/tesserae/decks/<deck_id>/manifest.json
@@ -9,7 +9,7 @@
  * read is verified (exact byte length AND 16-hex sha256 digest) before use,
  * any failure just reports "not cached" and the caller falls back to the
  * network. Nothing the user put on the card outside /tesserae is ever
- * touched. All calls require sdcard_mounted(); they fail soft otherwise.
+ * touched. The Sticky uses /deck on internal flash and falls back to SD.
  */
 #pragma once
 
@@ -18,6 +18,10 @@
 #include <stdint.h>
 
 #include "deck.h"
+
+uint64_t deck_cache_mount(void);
+bool deck_cache_mounted(void);
+void deck_cache_unmount(void);
 
 /* Read + parse the cached manifest for deck_id. False when absent/corrupt. */
 bool deck_cache_load_manifest(const char *deck_id, deck_manifest_t *out);

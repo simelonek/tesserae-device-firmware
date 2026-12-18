@@ -1,13 +1,4 @@
-/*
- * deck_run.h: wake-loop orchestration for the SD deck cache.
- *
- * Ties together sdcard (mount), deck_cache (files), deck (pure logic),
- * rest_config (persisted nav state; the RTC copy here survives deep sleep)
- * and net_rest (capability + SD-paint reporting). main.c calls exactly five
- * hooks; every one degrades to a no-op when no card is mounted, so a
- * cardless device or a deck-unaware server sees today's behaviour bit for
- * bit. See the deck contract in deck.h.
- */
+/* Deck navigation uses internal flash on the Sticky and SD on other boards. */
 #pragma once
 
 #include <stdbool.h>
@@ -15,12 +6,20 @@
 
 #include "net_rest.h"   /* rest_status_out_t (deck resync signal) */
 
-/* Boot hook, call once after rest_config_load(): probes/mounts the card,
+/* Boot hook, call once after rest_config_load(): mounts the cache,
  * advertises the deck_cache capability for this wake's register/status
  * bodies, restores nav state (RTC copy wins over the NVS mirror), and arms
  * the deck_page_id/deck_version report when the displayed frame came from
  * the cache. */
 void deck_boot(void);
+
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+/* Pass NULL when an overlay or failed paint makes the pixels uncertain. */
+void deck_record_frame(const uint8_t *frame);
+bool deck_awake_button(const char *button);
+#else
+static inline bool deck_awake_button(const char *button) { (void)button; return false; }
+#endif
 
 /* Local nav for the wake's button press. Returns false when the deck cannot
  * serve it (no card / no synced deck / no matching link / frame missing,

@@ -1,4 +1,4 @@
-/* deck_run.c -- wake-loop orchestration for the SD deck cache. See header. */
+/* deck_run.c -- wake-loop orchestration for the deck cache. See header. */
 
 #include "deck_run.h"
 
@@ -17,7 +17,26 @@
 #include "epd_driver.h"
 #include "image_fetcher.h"
 #include "rest_config.h"
-#include "sdcard.h"
+#include "diag_run.h"
+
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+#include "panel/drivers/ssd1677_gray.h"
+
+/* The glass survives deep sleep. Recover its pixels from a verified file. */
+RTC_DATA_ATTR static char s_displayed[DECK_DIGEST_HEX + 1];
+RTC_DATA_ATTR static uint8_t s_partials;
+
+void deck_record_frame(const uint8_t *frame)
+{
+    s_partials = 0;
+    s_displayed[0] = 0;
+    if (frame) {
+        uint8_t hash[32];
+        deck_sha256(frame, EPD_BUF_BYTES, hash);
+        deck_digest_hex16(hash, s_displayed);
+    }
+}
+#endif
 
 static const char *TAG = "deck";
 
@@ -32,7 +51,7 @@ RTC_DATA_ATTR static uint8_t s_rtc_valid;
 static deck_manifest_t *s_manifest;
 static bool             s_have_deck;
 
-/* One local SD paint per wake maximum needs port_init/init once. */
+/* Repeated presses share one SPI port until deep sleep. */
 static bool s_panel_up;
 
 static void nav_persist(const char *deck_id, const char *page_id, bool sd_painted)
@@ -47,8 +66,9 @@ static void nav_persist(const char *deck_id, const char *page_id, bool sd_painte
 
 void deck_boot(void)
 {
-    if (!sdcard_mount()) return;
-    rest_set_deck_capability(sdcard_free_bytes());
+    uint64_t capacity = deck_cache_mount();
+    if (!deck_cache_mounted()) return;
+    rest_set_deck_capability(capacity);
 
     const rest_config_t *c = rest_config_get();
 
@@ -101,7 +121,7 @@ void deck_boot(void)
 
 /* Serve `target` from the cache if it is cached, verified, sized for THIS
  * panel, and within ttl. Paints and persists nav state on success. */
-static bool serve_page_from_sd(const char *target)
+static bool serve_page_from_cache(const char *target)
 {
     const deck_page_t *p = deck_find_page(s_manifest, target);
     if (!p) return false;
@@ -116,6 +136,7 @@ static bool serve_page_from_sd(const char *target)
     if (p->ttl_s > 0) {
         int32_t age = deck_cache_frame_age_s(s_manifest->deck_id, p->digest);
         if (age > p->ttl_s) {
+            if (age == INT32_MAX) s_have_deck = false;
             ESP_LOGI(TAG, "page '%s' cached copy stale (age %ld > ttl %ld)",
                      target, (long)age, (long)p->ttl_s);
             return false;
@@ -123,18 +144,51 @@ static bool serve_page_from_sd(const char *target)
     }
 
     uint8_t *frame = NULL;
-    if (!deck_cache_read_frame(s_manifest->deck_id, p->digest, p->bytes, &frame))
-        return false;   /* missing or failed verification (file deleted) */
+    if (!deck_cache_read_frame(s_manifest->deck_id, p->digest, p->bytes, &frame)) {
+        s_have_deck = false;  /* Refill a missing file even at the same version. */
+        return false;
+    }
 
-    ESP_LOGI(TAG, "painting page '%s' from SD (radio off)", target);
+    ESP_LOGI(TAG, "painting cached page '%s'", target);
     if (!s_panel_up) {
         if (epd_port_init() != ESP_OK) { free(frame); return false; }
         s_panel_up = true;
     }
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    uint32_t failures = diag_run_paint_failures();
+    const deck_page_t *source = deck_displayed_page(s_manifest, s_displayed);
+    uint8_t *previous = NULL;
+    uint8_t count = s_partials;
+    if (deck_partial_due(source, p->bytes, count) &&
+        deck_cache_read_frame(s_manifest->deck_id, source->digest, p->bytes, &previous))
+        ssd1677_gray_ui_mode(true);
+#endif
     epd_init();
-    epd_display_frame(frame, p->bytes);
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    bool fast = previous && !ssd1677_gray_is_ssd2677() && ssd1677_gray_partial_greys();
+    if (fast) {
+        ssd1677_gray_adopt(previous);
+        epd_display_partial(frame, 0, 0, EPD_WIDTH, EPD_HEIGHT, true);
+    } else
+#endif
+    {
+        epd_display_frame(frame, p->bytes);
+    }
     epd_sleep();
     free(frame);
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    if (previous) ssd1677_gray_ui_mode(false);
+    free(previous);
+    if (fast) {
+        strcpy(s_displayed, p->digest);
+        s_partials = count + 1;
+    }
+    if (diag_run_paint_failures() != failures) {
+        deck_record_frame(NULL);
+        return false;
+    }
+    rest_config_set_frame_etag(p->digest);
+#endif
 
     nav_persist(s_manifest->deck_id, target, true);
     rest_set_deck_painted(target, s_manifest->version);
@@ -145,14 +199,28 @@ static bool try_nav_event(const char *button, int tx, int ty, bool is_touch)
 {
     if (!s_have_deck) return false;
     const char *cur = rest_config_get()->deck_page;
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    /* A scheduled network paint can move the cursor between button wakes. */
+    const deck_page_t *shown = deck_displayed_page(s_manifest, s_displayed);
+    if (shown) cur = shown->page_id;
+#endif
     if (!cur[0]) return false;
 
     const char *target = is_touch
         ? deck_nav_touch(s_manifest, cur, tx, ty, EPD_WIDTH, EPD_HEIGHT)
         : deck_nav_button(s_manifest, cur, button);
     if (!target) return false;
-    return serve_page_from_sd(target);
+    return serve_page_from_cache(target);
 }
+
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+bool deck_awake_button(const char *button)
+{
+    if (!try_nav_event(button, 0, 0, false)) return false;
+    rest_set_button(NULL, 0);
+    return true;
+}
+#endif
 
 bool deck_try_button(const char *button, uint64_t *event_seq, bool *fallthrough,
                      bool *maintenance_requested)
@@ -223,7 +291,7 @@ void deck_network_painted(void)
 
 bool deck_sync_pending(bool deck_present, const char *version)
 {
-    if (!sdcard_mounted() || !deck_present) return false;
+    if (!deck_cache_mounted() || !deck_present) return false;
     /* Version match with a loaded deck means fully synced; anything else
      * (no deck yet, version drift, unreadable manifest) wants the tail. */
     const rest_config_t *c = rest_config_get();
@@ -239,6 +307,7 @@ void deck_sync_tail(bool deck_present, const char *version)
 
     /* Remember the server's announced version regardless of how far the sync
      * gets: local nav is gated on synced_ver == srv_ver. */
+    s_have_deck = false;
     rest_config_set_deck_srv_ver(version);
 
     char *json = malloc(16 * 1024);
@@ -272,7 +341,12 @@ void deck_sync_tail(bool deck_present, const char *version)
         free(json); free(m);
         return;
     }
-    deck_cache_save_manifest(m->deck_id, json, len);
+    if (!deck_cache_save_manifest(m->deck_id, json, len)) {
+        rest_config_save();
+        free(json);
+        free(m);
+        return;
+    }
     free(json);
 
     /* Diff the card against the manifest; fetch only what is missing. */
@@ -320,18 +394,23 @@ void deck_sync_tail(bool deck_present, const char *version)
         /* Adopt the deck / heal the current page: entry page when the deck
          * changed or the old page no longer exists. */
         const rest_config_t *c = rest_config_get();
-        const char *page = c->deck_page;
-        if (strcmp(c->deck_id, m->deck_id) != 0 || !deck_find_page(m, page))
-            page = m->entry_page_id;
-        nav_persist(m->deck_id, page, c->deck_sd_painted);
+        const deck_page_t *page = strcmp(c->deck_id, m->deck_id) == 0
+            ? deck_find_page(m, c->deck_page) : NULL;
+        nav_persist(m->deck_id, page ? page->page_id : m->entry_page_id, c->deck_sd_painted);
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+        /* An awake button can arrive before the next boot reloads the manifest. */
+        free(s_manifest);
+        s_manifest = m;
+        s_have_deck = strcmp(m->version, version) == 0;
+#endif
         ESP_LOGI(TAG, "deck '%s' synced at v%s", m->deck_id, m->version);
     } else {
         rest_config_save();   /* srv_ver moved; synced_ver deliberately not */
     }
-    free(m);
+    if (m != s_manifest) free(m);
 }
 
 void deck_pre_sleep(void)
 {
-    sdcard_prepare_sleep();
+    deck_cache_unmount();
 }

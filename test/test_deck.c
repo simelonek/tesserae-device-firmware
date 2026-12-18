@@ -114,6 +114,16 @@ int main(void)
     /* the "gone" link targets a nonexistent page -> dropped; zone+button remain */
     CHECK(m.pages[0].n_links == 2);
 
+    const deck_page_t *shown = deck_displayed_page(&m, "ffeeddccbbaa9988");
+    CHECK(shown == &m.pages[1]);
+    CHECK(deck_displayed_page(&m, "") == NULL);
+    CHECK(deck_displayed_page(&m, "1122334455667788") == NULL);
+    CHECK(deck_partial_due(shown, 48000, 0));
+    CHECK(deck_partial_due(shown, 48000, 8));
+    CHECK(!deck_partial_due(shown, 48000, 9));
+    CHECK(!deck_partial_due(shown, 96000, 0));
+    CHECK(!deck_partial_due(NULL, 48000, 0));
+
     /* digest must be exactly 16 lowercase hex */
     {
         char bad[sizeof GOOD];
@@ -232,6 +242,7 @@ int main(void)
         /* duplicate digests across pages fetch once */
         deck_manifest_t dup = m;
         strcpy(dup.pages[1].digest, dup.pages[0].digest);
+        CHECK(!deck_displayed_page(&dup, dup.pages[0].digest));
         nf = deck_sync_plan(&dup, have, 0, fetch, 8, orphan, 8, &no);
         CHECK(nf == 1);
 

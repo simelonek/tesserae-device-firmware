@@ -44,7 +44,7 @@
 #include "buttons.h"          /* front-button wake/report (header-only; no-op if none) */
 #include "power_latch.h"      /* battery self-latch (header-only; no-op if none) */
 #include "buzzer.h"        /* piezo feedback on an input (no-op without a buzzer) */
-#include "deck_run.h"       /* SD deck cache: local nav + sync (no-op w/o card) */
+#include "deck_run.h"
 #include "collection_run.h" /* offline Album: SD playback + collection sync */
 #include "overlay_run.h"    /* local overlay render mode (no-op w/o partial panel) */
 #include "wake_align.h"     /* synchronized wake: absolute targets + drift trim */
@@ -452,7 +452,8 @@ static void always_on_loop(void)
                 buzzer_feedback();
                 /* A manual press forces a repaint (200, not 304), as on a wake. */
                 rest_config_set_frame_etag("");
-                if (fetch_and_paint_current(c->server_url)) {
+                if (deck_awake_button(button_name(b)) ||
+                    fetch_and_paint_current(c->server_url)) {
                     rest_config_save();
                     last_paint_us = esp_timer_get_time();
                     if (pending.frame) frame_discard(&pending);
@@ -656,6 +657,9 @@ static void always_on_loop(void)
              * while always_on; the 0 here is just the unused argument. */
             if (rest_post_status(current_rssi(), ip, EPD_WIDTH, EPD_HEIGHT,
                                  0, 0, FW_VERSION, &so, 8000) == REST_OK) {
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+                deck_sync_tail(so.deck_present, so.deck_version);
+#endif
                 if (so.logs_upload) log_capture_upload();
                 ota_log_flush_if_due();
 #if defined(BOARD_OVERLAY_PARTIAL)
@@ -1473,6 +1477,7 @@ static void frame_paint(pending_frame_t *p)
      * deferred frame safe: a frame that was fetched and then superseded before
      * it ever reached the glass must not leave its etag behind as the thing we
      * send If-None-Match for. */
+    deck_network_painted();
     if (p->fo.etag[0]) rest_config_set_frame_etag(p->fo.etag);
     /* Keep the overlay buffers current so follow-up echoes and schema-2
      * patch applications in this same linger window composite onto the
@@ -3839,30 +3844,9 @@ void app_main(void)
      * (a 304 would leave the goodbye up). */
     if (s_battery_recovered) rest_config_set_frame_etag("");
 
-    /* Deck cache boot: probe the SD card, advertise the capability, restore
-     * nav state. Everything degrades to a no-op without a card. */
+    /* Restore the deck before starting services that need a network or SD card. */
     deck_boot();
-    collection_boot();
-
-    /* An Album-only timer wake can paint a due cached photo and return to
-     * sleep without starting WiFi. Manual/button/touch wakes always continue
-     * through the normal server cycle. */
-    if (!rest_config_get()->always_on && collection_try_local_cycle()) {
-        ESP_LOGI(TAG, "offline Album wake complete; back to sleep radio-off");
-        sleep_forever_or_until_timer();
-        return;   /* not reached */
-    }
-
-    /* Overlay boot: restore the SD-cached overlay spec for the displayed
-     * frame so a wake tap can echo before any network round trip. */
-    overlay_boot();
-    proto2_boot();     /* manifest for the frame on glass, from SD */
-    touch3_boot();     /* v3 spec + atlases for the layout on glass, from SD */
-
-    /* Local deck nav: a button wake whose press matches a cached link on the
-     * current page paints from SD (1-2 s) and never brings the radio up. Any
-     * miss keeps today's exact network behaviour -- the press's report is
-     * still pending from above. */
+    /* A flash hit can go back to sleep before the album and touch SD probes. */
     if (woke_by_button) {
         bool nav_fallthrough = false;
         bool nav_maintenance = false;
@@ -3881,6 +3865,23 @@ void app_main(void)
              * is armed; run the normal network cycle for it. */
         }
     }
+
+    collection_boot();
+
+    /* An Album-only timer wake can paint a due cached photo and return to
+     * sleep without starting WiFi. Manual/button/touch wakes always continue
+     * through the normal server cycle. */
+    if (!rest_config_get()->always_on && collection_try_local_cycle()) {
+        ESP_LOGI(TAG, "offline Album wake complete; back to sleep radio-off");
+        sleep_forever_or_until_timer();
+        return;   /* not reached */
+    }
+
+    /* Overlay boot: restore the SD-cached overlay spec for the displayed
+     * frame so a wake tap can echo before any network round trip. */
+    overlay_boot();
+    proto2_boot();     /* manifest for the frame on glass, from SD */
+    touch3_boot();     /* v3 spec + atlases for the layout on glass, from SD */
 
     /* Stay awake after the paint for further interaction? Set at the radio-down
      * decision: a touch wake with touch_linger_s, or a button wake with
@@ -4957,7 +4958,8 @@ void app_main(void)
             buzzer_feedback();
             /* Like the wake press: a manual press forces a repaint (200, not 304). */
             rest_config_set_frame_etag("");
-            if (fetch_and_paint_current(rest_config_get()->server_url)) cfg_dirty = true;
+            if (deck_awake_button(button_name(b)) ||
+                fetch_and_paint_current(rest_config_get()->server_url)) cfg_dirty = true;
             /* Adopt the freshest window value (the /frame 200 body may have just
              * changed it); 0 now means the admin turned the window off. */
             win_s = rest_config_get()->button_wake_s;

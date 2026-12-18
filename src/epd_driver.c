@@ -10,6 +10,13 @@
 #include "epd_driver.h"
 #include "panel/epd_panel.h"
 
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+#include "deck_run.h"
+#include "diag_run.h"
+#else
+#define deck_record_frame(frame) ((void)0)
+#endif
+
 /* A dual-depth frame can be either length, and the overlay and touch engines
  * copy and patch exactly EPD_BUF_BYTES. No dual-depth board has either today;
  * one that gains them needs those buffers sized to the frame first. */
@@ -21,8 +28,21 @@
 
 esp_err_t epd_port_init(void)          { return epd_active_driver()->port_init(); }
 void epd_init(void)                    { epd_active_driver()->init(); }
-void epd_clear(uint8_t color)          { epd_active_driver()->clear(color); }
-void epd_display(const uint8_t *image) { epd_active_driver()->display(image); }
+void epd_clear(uint8_t color)
+{
+    deck_record_frame(NULL);
+    epd_active_driver()->clear(color);
+}
+void epd_display(const uint8_t *image)
+{
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    uint32_t failures = diag_run_paint_failures();
+#endif
+    epd_active_driver()->display(image);
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    deck_record_frame(diag_run_paint_failures() == failures ? image : NULL);
+#endif
+}
 void epd_show_color_bars(void)         { epd_active_driver()->show_color_bars(); }
 void epd_show_palette_sweep(void)      { epd_active_driver()->show_palette_sweep(); }
 void epd_sleep(void)                   { epd_active_driver()->sleep(); }
@@ -70,6 +90,7 @@ void epd_display_partial(const uint8_t *image, int x, int y, int w, int h,
                          bool fast)
 {
     const epd_driver_t *d = epd_active_driver();
+    deck_record_frame(NULL);
     if (d->display_partial) d->display_partial(image, x, y, w, h, fast);
 }
 
@@ -77,6 +98,7 @@ void epd_display_partial_mode(const uint8_t *image, int x, int y, int w, int h,
                               epd_refresh_t mode)
 {
     const epd_driver_t *d = epd_active_driver();
+    deck_record_frame(NULL);
     if (d->display_partial_mode) {
         d->display_partial_mode(image, x, y, w, h, mode);
     } else if (d->display_partial) {

@@ -1,4 +1,4 @@
-/* deck_cache.c -- SD-card file layer for the deck frame cache. See header. */
+/* deck_cache.c -- File layer for the deck frame cache. See header. */
 
 #include "deck_cache.h"
 #include "app_config.h"
@@ -17,6 +17,60 @@
 #include "esp_log.h"
 
 #include "sdcard.h"
+
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+#include "esp_vfs_fat.h"
+
+static wl_handle_t s_flash = WL_INVALID_HANDLE;
+#endif
+
+uint64_t deck_cache_mount(void)
+{
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    /* Only the dedicated cache partition is disposable. Older tables lack it. */
+    const esp_vfs_fat_mount_config_t cfg = {
+        .format_if_mount_failed = true,
+        .max_files = 4,
+        .allocation_unit_size = 4096,
+    };
+    wl_handle_t handle;
+    if (esp_vfs_fat_spiflash_mount_rw_wl("/deck", "deck", &cfg, &handle) == ESP_OK) {
+        s_flash = handle;
+        uint64_t total, available;
+        if (esp_vfs_fat_info("/deck", &total, &available) == ESP_OK)
+            return available;
+        return 0;
+    }
+#endif
+    return sdcard_mount() ? sdcard_free_bytes() : 0;
+}
+
+bool deck_cache_mounted(void)
+{
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    if (s_flash != WL_INVALID_HANDLE) return true;
+#endif
+    return sdcard_mounted();
+}
+
+void deck_cache_unmount(void)
+{
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    if (s_flash != WL_INVALID_HANDLE) {
+        esp_vfs_fat_spiflash_unmount_rw_wl("/deck", s_flash);
+        s_flash = WL_INVALID_HANDLE;
+    }
+#endif
+    sdcard_prepare_sleep();
+}
+
+static const char *deck_root(void)
+{
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    if (s_flash != WL_INVALID_HANDLE) return "/deck/tesserae";
+#endif
+    return SDCARD_MOUNT_POINT "/tesserae";
+}
 
 static const char *TAG = "deck_cache";
 
@@ -41,8 +95,8 @@ static bool deck_id_safe(const char *id)
 
 static bool deck_dir(const char *deck_id, char *out, size_t cap)
 {
-    if (!sdcard_mounted() || !deck_id_safe(deck_id)) return false;
-    int n = snprintf(out, cap, SDCARD_MOUNT_POINT "/tesserae/decks/%s", deck_id);
+    if (!deck_cache_mounted() || !deck_id_safe(deck_id)) return false;
+    int n = snprintf(out, cap, "%s/decks/%s", deck_root(), deck_id);
     return n > 0 && n < (int)cap;
 }
 
@@ -51,8 +105,9 @@ static bool ensure_deck_dir(const char *deck_id)
 {
     char path[128];
     if (!deck_dir(deck_id, path, sizeof path)) return false;
-    const char *levels[] = { SDCARD_MOUNT_POINT "/tesserae",
-                             SDCARD_MOUNT_POINT "/tesserae/decks", path };
+    char decks[64];
+    snprintf(decks, sizeof decks, "%s/decks", deck_root());
+    const char *levels[] = { deck_root(), decks, path };
     for (size_t i = 0; i < sizeof levels / sizeof levels[0]; i++) {
         if (mkdir(levels[i], 0775) != 0 && errno != EEXIST) {
             ESP_LOGW(TAG, "mkdir %s failed (errno %d)", levels[i], errno);

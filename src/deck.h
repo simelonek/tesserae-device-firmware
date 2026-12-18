@@ -61,6 +61,9 @@ typedef struct {
  * DROPPED individually (a bad link should not take the whole deck down). */
 bool deck_manifest_parse(const char *json, size_t len, deck_manifest_t *out);
 
+const deck_page_t *deck_displayed_page(const deck_manifest_t *m, const char *digest);
+bool deck_partial_due(const deck_page_t *source, uint32_t frame_bytes, unsigned partials);
+
 /* Find a page by id; NULL if absent. */
 const deck_page_t *deck_find_page(const deck_manifest_t *m, const char *page_id);
 
