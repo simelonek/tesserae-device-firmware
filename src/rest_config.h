@@ -53,7 +53,7 @@ typedef struct {
     char    deck_id[DECK_ID_CAP];
     char    deck_page[DECK_ID_CAP];            /* current page id */
     char    deck_synced_ver[DECK_VERSION_CAP]; /* manifest version fully on card */
-    char    deck_srv_ver[DECK_VERSION_CAP];    /* last server-announced version */
+    char    deck_srv_ver[DECK_VERSION_CAP];    /* /status version at the last successful sync */
     bool    deck_sd_painted;      /* displayed frame came from the SD cache */
     /* Producer-neutral frame collection state. Versions move independently:
      * local playback is allowed only while synced_ver == srv_ver. */

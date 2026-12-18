@@ -88,10 +88,9 @@ void deck_boot(void)
     if (c->deck_sd_painted && c->deck_page[0])
         rest_set_deck_painted(c->deck_page, c->deck_synced_ver);
 
-    /* Local nav eligibility: a fully-synced deck at the server's last-known
-     * current version. Any miss just means network behaviour. */
+    /* /status and /deck use different version IDs. Only the manifest ID
+     * identifies the frames we finished downloading. */
     if (!c->deck_id[0] || !c->deck_synced_ver[0]) return;
-    if (strcmp(c->deck_synced_ver, c->deck_srv_ver) != 0) return;
 
     s_manifest = malloc(sizeof *s_manifest);
     if (!s_manifest) return;
@@ -296,7 +295,7 @@ bool deck_sync_pending(bool deck_present, const char *version)
      * (no deck yet, version drift, unreadable manifest) wants the tail. */
     const rest_config_t *c = rest_config_get();
     if (version[0] &&
-        strcmp(version, c->deck_synced_ver) == 0 && s_have_deck)
+        strcmp(version, c->deck_srv_ver) == 0 && s_have_deck)
         return false;
     return true;
 }
@@ -305,10 +304,9 @@ void deck_sync_tail(bool deck_present, const char *version)
 {
     if (!deck_sync_pending(deck_present, version)) return;
 
-    /* Remember the server's announced version regardless of how far the sync
-     * gets: local nav is gated on synced_ver == srv_ver. */
+    /* A failed download must leave navigation disabled on the next wake. */
     s_have_deck = false;
-    rest_config_set_deck_srv_ver(version);
+    rest_config_set_deck_synced_ver("");
 
     char *json = malloc(16 * 1024);
     if (!json) { rest_config_save(); return; }
@@ -390,6 +388,7 @@ void deck_sync_tail(bool deck_present, const char *version)
         deck_cache_delete(m->deck_id, orphan[i]);
 
     if (complete) {
+        rest_config_set_deck_srv_ver(version);
         rest_config_set_deck_synced_ver(m->version);
         /* Adopt the deck / heal the current page: entry page when the deck
          * changed or the old page no longer exists. */
@@ -401,11 +400,11 @@ void deck_sync_tail(bool deck_present, const char *version)
         /* An awake button can arrive before the next boot reloads the manifest. */
         free(s_manifest);
         s_manifest = m;
-        s_have_deck = strcmp(m->version, version) == 0;
+        s_have_deck = true;
 #endif
         ESP_LOGI(TAG, "deck '%s' synced at v%s", m->deck_id, m->version);
     } else {
-        rest_config_save();   /* srv_ver moved; synced_ver deliberately not */
+        rest_config_save();
     }
     if (m != s_manifest) free(m);
 }
