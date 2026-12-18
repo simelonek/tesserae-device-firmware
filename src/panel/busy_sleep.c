@@ -1,6 +1,9 @@
 /* busy_sleep.c -- see busy_sleep.h. */
 
 #include "busy_sleep.h"
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+#include "buttons.h"
+#endif
 
 #include "esp_log.h"
 #include "esp_sleep.h"
@@ -40,6 +43,10 @@ bool epd_light_sleep_allowed(void)
 #if defined(EPD_NO_LIGHT_SLEEP) || defined(TESSERAE_BOARD_PAPERLESSPAPER_OPENPAPER_L)
     return false;
 #else
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    /* A BUSY-pin nap can hide an entire tap from the arrow ISR. */
+    if (sticky_arrows_active()) return false;
+#endif
     if (s_wifi_up || s_ble_up || s_disabled) return false;
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
     /* A host on the native USB console would lose the link mid-paint; keep

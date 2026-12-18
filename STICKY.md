@@ -2,7 +2,9 @@
 
 This fork builds on Tesserae firmware v1.73.1. Use a manual deck with pre-rendered pages and left/right links. The first online sync downloads the manifest and frames. Once synced, a button wake can show a cached page before Wi-Fi starts. Missing, expired or corrupt targets fall back to the server.
 
-On the SSD1677, the firmware remembers the last frame digest across deep sleep. It reads and verifies the previous frame before using the driver's fast grayscale waveform. Only changed pixels are driven. The tenth switch uses a full refresh to clear ghosting. An unknown starting image, a changed overlay or an SSD2677 also calls for a full refresh.
+Page changes use a full grayscale refresh. On the tested SSD1677, this took about 1.6 seconds compared with 3.4 seconds for a full-screen partial update.
+
+After a cached switch the Sticky stays awake for five seconds with Wi-Fi off. Each new switch restarts the window. GPIO interrupts queue up to 32 arrow taps while the display is busy. The firmware follows the links in order and paints only the final page. If the taps lead back to the page already on screen, it skips the repaint. The initial wake still takes time before the interrupts are armed.
 
 ## Build and install
 
@@ -20,4 +22,4 @@ For a matching layout, use the separate files in `.pio/build/seeed-reterminal-st
 
 ## Check on hardware
 
-After a successful sync, look for the deck version and page count in the serial log. Alternate the arrows ten times. Watch for cached page logs, nine fast updates and a full refresh. Compare small text and gray areas with the first image. Repeat after deep sleep and check that a scheduled refresh still brings in new data.
+Check the serial log for `arrow interrupts enabled` and a ready deck. Press an arrow, then tap it again during the refresh. Expect two cached full refreshes followed by five seconds of idle time before deep sleep. On a two-page deck, two extra taps during the first refresh should cancel each other without another paint. Check that the power button still opens maintenance when held and that scheduled updates still work.

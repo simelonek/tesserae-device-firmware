@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "deck.h"
+#include "sticky_debounce.h"
 
 /* ---------- reference SHA-256 (host test backend) ---------- */
 
@@ -104,6 +105,16 @@ static int tests = 0, fails = 0;
 
 int main(void)
 {
+    int64_t left = 0, right = 0;
+    CHECK(sticky_arrow_press(&left, 100000, true));
+    CHECK(!sticky_arrow_press(&left, 102000, false));
+    CHECK(!sticky_arrow_press(&left, 103000, true));
+    CHECK(sticky_arrow_press(&right, 104000, true));
+    CHECK(!sticky_arrow_press(&left, 180000, false));
+    CHECK(!sticky_arrow_press(&left, 183000, true));
+    CHECK(!sticky_arrow_press(&left, 185000, false));
+    CHECK(sticky_arrow_press(&left, 210000, true));
+
     /* ---- manifest parse ---- */
     deck_manifest_t m;
     CHECK(deck_manifest_parse(GOOD, sizeof GOOD - 1, &m));
@@ -118,11 +129,6 @@ int main(void)
     CHECK(shown == &m.pages[1]);
     CHECK(deck_displayed_page(&m, "") == NULL);
     CHECK(deck_displayed_page(&m, "1122334455667788") == NULL);
-    CHECK(deck_partial_due(shown, 48000, 0));
-    CHECK(deck_partial_due(shown, 48000, 8));
-    CHECK(!deck_partial_due(shown, 48000, 9));
-    CHECK(!deck_partial_due(shown, 96000, 0));
-    CHECK(!deck_partial_due(NULL, 48000, 0));
 
     /* digest must be exactly 16 lowercase hex */
     {

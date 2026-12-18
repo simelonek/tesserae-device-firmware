@@ -3845,6 +3845,9 @@ void app_main(void)
     if (s_battery_recovered) rest_config_set_frame_etag("");
 
     /* Restore the deck before starting services that need a network or SD card. */
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    sticky_arrows_start();
+#endif
     deck_boot();
     /* A flash hit can go back to sleep before the album and touch SD probes. */
     if (woke_by_button) {
@@ -4729,7 +4732,7 @@ void app_main(void)
     bool v3_state_linger = touch3_take_linger();
     touch_linger = touch_linger || v3_state_linger;
 #ifdef BOARD_HAS_BUTTONS
-    button_window = woke_by_button && rest_config_get()->button_wake_s > 0;
+    button_window = woke_by_button && deck_button_window_s() > 0;
     if (button_window) touch_linger = false;   /* one window: the button's */
 #endif
     will_linger = touch_linger || button_window;
@@ -4896,8 +4899,27 @@ void app_main(void)
      * On a touch board the window takes taps as well (#138), handled as in the
      * touch linger, and a tap resets the countdown like a press. A button wake
      * never started the touch controller, so it starts here. */
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    /* A tap during a scheduled paint arrived after the radio went down. */
+    if (!button_window && sticky_arrow_peek() != BTN_NONE && !stays_awake(rest_config_get())) {
+        bool fallthrough, maintenance;
+        button_id_t b = sticky_arrow_take();
+        bool served = deck_try_button(button_name(b), &s_button_event_seq, &fallthrough, &maintenance);
+        if (maintenance) {
+            enter_ble_maintenance_from_awake_window();
+            return;
+        }
+        if (!served) rest_set_button(button_name(b), ++s_button_event_seq);
+        if ((!served || fallthrough) && wifi_sta_connect_stored() == ESP_OK) {
+            rest_config_set_frame_etag("");
+            if (fetch_and_paint_current(rest_config_get()->server_url)) cfg_dirty = true;
+            rest_set_button(NULL, 0);
+            button_window = true;
+        }
+    }
+#endif
     if (button_window) {
-        int32_t win_s = rest_config_get()->button_wake_s;
+        int32_t win_s = deck_button_window_s();
         bool win_touch = false; (void)win_touch;
 #if BOARD_HAS_TOUCH
         win_touch = rest_config_get()->touch_enabled && touch_init() == ESP_OK;
@@ -4921,7 +4943,7 @@ void app_main(void)
                 /* The last press's report must not ride the tap's frame poll. */
                 rest_set_button(NULL, 0);
                 if (awake_touch_take(&cfg_dirty, "window")) {
-                    win_s = rest_config_get()->button_wake_s;
+                    win_s = deck_button_window_s();
                     if (win_s <= 0) break;
                     int32_t tap_s = win_s;
                     if (tap_s < tap_floor_s) tap_s = tap_floor_s;
@@ -4962,7 +4984,7 @@ void app_main(void)
                 fetch_and_paint_current(rest_config_get()->server_url)) cfg_dirty = true;
             /* Adopt the freshest window value (the /frame 200 body may have just
              * changed it); 0 now means the admin turned the window off. */
-            win_s = rest_config_get()->button_wake_s;
+            win_s = deck_button_window_s();
             if (win_s <= 0) break;
             deadline = esp_timer_get_time() + (int64_t)win_s * 1000000;
         }

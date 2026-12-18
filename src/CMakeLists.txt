@@ -74,6 +74,7 @@ idf_component_register(
         "setup_fields.c"
         "serial_setup.c"
         "button_report.c"
+        "sticky_arrows.c"
         "buzzer.c"
         "net_rest.c"
         "log_ring.c"

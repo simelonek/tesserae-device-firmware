@@ -167,12 +167,6 @@ const deck_page_t *deck_displayed_page(const deck_manifest_t *m, const char *dig
     return match;
 }
 
-bool deck_partial_due(const deck_page_t *source, uint32_t frame_bytes, unsigned partials)
-{
-    /* The tenth switch clears ghosting even across deep sleep. */
-    return source && source->bytes == frame_bytes && partials < 9;
-}
-
 const deck_page_t *deck_find_page(const deck_manifest_t *m, const char *page_id)
 {
     if (!m || !page_id || !page_id[0]) return NULL;

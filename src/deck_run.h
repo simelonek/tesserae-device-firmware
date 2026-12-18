@@ -21,6 +21,8 @@ bool deck_awake_button(const char *button);
 static inline bool deck_awake_button(const char *button) { (void)button; return false; }
 #endif
 
+int32_t deck_button_window_s(void);
+
 /* Local nav for the wake's button press. Returns false when the deck cannot
  * serve it (no card / no synced deck / no matching link / frame missing,
  * stale or corrupt): caller proceeds with today's network path (the button

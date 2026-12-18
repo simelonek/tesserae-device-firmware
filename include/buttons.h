@@ -20,6 +20,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "app_config.h"   /* -> board.h : BOARD_BTN_*_PIN */
@@ -174,12 +175,23 @@ static inline void buttons_arm_ext1_with(uint64_t extra_low_mask)
     BTN_ENABLE_WAKE(BUTTON_WAKE_MASK | extra_low_mask);
 }
 
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+void sticky_arrows_start(void);
+bool sticky_arrows_active(void);
+button_id_t sticky_arrow_peek(void);
+button_id_t sticky_arrow_take(void);
+#endif
+
 /* Configure every defined button as a plain digital input with a pull-up, for
  * live polling while awake (the post-button stay-awake window, issue #123). The
  * RTC config armed at the last sleep does not carry over to the digital GPIO
  * matrix, so this must run before buttons_poll_pressed(). */
 static inline void buttons_poll_init(void)
 {
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    /* Reconfiguring the pins here would disable interrupts after the first paint. */
+    if (sticky_arrows_active()) return;
+#endif
     gpio_config_t io = {
         .pin_bit_mask = BUTTON_WAKE_MASK,
         .mode         = GPIO_MODE_INPUT,
@@ -215,6 +227,9 @@ static inline button_id_t buttons_poll_pressed(void)
         if (p && !down) { down = true; return BTN_REFRESH; }
         if (!p) down = false;
     }
+#endif
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    if (sticky_arrows_active()) return sticky_arrow_take();
 #endif
 #ifdef BOARD_BTN_LEFT_PIN
     {

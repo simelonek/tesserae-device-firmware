@@ -20,15 +20,13 @@
 #include "diag_run.h"
 
 #ifdef TESSERAE_BOARD_SEEED_STICKY
-#include "panel/drivers/ssd1677_gray.h"
+#include "esp_timer.h"
 
-/* The glass survives deep sleep. Recover its pixels from a verified file. */
+/* A network refresh may have moved the cursor before a button wake. */
 RTC_DATA_ATTR static char s_displayed[DECK_DIGEST_HEX + 1];
-RTC_DATA_ATTR static uint8_t s_partials;
 
 void deck_record_frame(const uint8_t *frame)
 {
-    s_partials = 0;
     s_displayed[0] = 0;
     if (frame) {
         uint8_t hash[32];
@@ -155,33 +153,14 @@ static bool serve_page_from_cache(const char *target)
     }
 #ifdef TESSERAE_BOARD_SEEED_STICKY
     uint32_t failures = diag_run_paint_failures();
-    const deck_page_t *source = deck_displayed_page(s_manifest, s_displayed);
-    uint8_t *previous = NULL;
-    uint8_t count = s_partials;
-    if (deck_partial_due(source, p->bytes, count) &&
-        deck_cache_read_frame(s_manifest->deck_id, source->digest, p->bytes, &previous))
-        ssd1677_gray_ui_mode(true);
+    int64_t start = esp_timer_get_time();
 #endif
     epd_init();
-#ifdef TESSERAE_BOARD_SEEED_STICKY
-    bool fast = previous && !ssd1677_gray_is_ssd2677() && ssd1677_gray_partial_greys();
-    if (fast) {
-        ssd1677_gray_adopt(previous);
-        epd_display_partial(frame, 0, 0, EPD_WIDTH, EPD_HEIGHT, true);
-    } else
-#endif
-    {
-        epd_display_frame(frame, p->bytes);
-    }
+    epd_display_frame(frame, p->bytes);
     epd_sleep();
     free(frame);
 #ifdef TESSERAE_BOARD_SEEED_STICKY
-    if (previous) ssd1677_gray_ui_mode(false);
-    free(previous);
-    if (fast) {
-        strcpy(s_displayed, p->digest);
-        s_partials = count + 1;
-    }
+    ESP_LOGI(TAG, "cached full refresh in %lld ms", (esp_timer_get_time() - start) / 1000);
     if (diag_run_paint_failures() != failures) {
         deck_record_frame(NULL);
         return false;
@@ -209,6 +188,26 @@ static bool try_nav_event(const char *button, int tx, int ty, bool is_touch)
         ? deck_nav_touch(s_manifest, cur, tx, ty, EPD_WIDTH, EPD_HEIGHT)
         : deck_nav_button(s_manifest, cur, button);
     if (!target) return false;
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    if (!is_touch && (strcmp(button, "left") == 0 || strcmp(button, "right") == 0)) {
+        /* Follow each link in order, but only paint the destination. Leave
+         * unmapped buttons queued for normal server handling. */
+        int presses = 1;
+        button_id_t queued;
+        while ((queued = sticky_arrow_peek()) != BTN_NONE) {
+            const char *next = deck_nav_button(s_manifest, target, button_name(queued));
+            if (!next) break;
+            sticky_arrow_take();
+            target = next;
+            presses++;
+        }
+        if (presses > 1) ESP_LOGI(TAG, "%d presses -> '%s'", presses, target);
+        if (strcmp(cur, target) == 0 && shown) {
+            rest_config_set_frame_etag(shown->digest);
+            return true;
+        }
+    }
+#endif
     return serve_page_from_cache(target);
 }
 
@@ -220,6 +219,16 @@ bool deck_awake_button(const char *button)
     return true;
 }
 #endif
+
+int32_t deck_button_window_s(void)
+{
+#ifdef TESSERAE_BOARD_SEEED_STICKY
+    /* Keep a short window even when the server sends zero for online navigation. */
+    return 5;
+#else
+    return rest_config_get()->button_wake_s;
+#endif
+}
 
 bool deck_try_button(const char *button, uint64_t *event_seq, bool *fallthrough,
                      bool *maintenance_requested)
@@ -237,9 +246,10 @@ bool deck_try_button(const char *button, uint64_t *event_seq, bool *fallthrough,
      * that hit cached links for button_wake_s after each paint. A press with
      * no local link arms the normal report and falls through to the network
      * cycle; the window also honours the same total cap as the online path. */
-    int32_t window_s = rest_config_get()->button_wake_s;
+    int32_t window_s = deck_button_window_s();
     if (window_s > 0) {
         buttons_poll_init();
+        ESP_LOGI(TAG, "local button window: %ld s", (long)window_s);
         int64_t total_ms = 0, idle_ms = 0;
         while (idle_ms < window_s * 1000 &&
                total_ms < (int64_t)BUTTON_WINDOW_CAP_S * 1000) {
